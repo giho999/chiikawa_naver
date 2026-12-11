@@ -74,6 +74,7 @@ async function main() {
     const page=await context.newPage();
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.goto(prepare);await page.click('#demo');
+    await page.selectOption('#scenario','fallback');await page.click('#start');
     await page.waitForFunction(()=>document.querySelector('h2')?.textContent==='예약이 확정되었습니다');
     await page.waitForFunction(async()=>{
       const {id}=await chrome.tabs.getCurrent();

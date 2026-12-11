@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "치이카와샵 용산점 예약 도우미",
   "description": "오픈 직전부터 예약 진입을 확인하고 가장 이른 회차 1매의 예약과 확정 확인을 진행합니다.",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "minimum_chrome_version": "112",
   "permissions": ["storage"],
   "action": {"default_title": "용산점 자동 예약"},

@@ -14,7 +14,7 @@ async function handle(msg, sender) {
   const demo = sender.url === extensionOrigin + 'practice.html' || (setup && msg.demo);
   const key = demo ? demoKey(id) : liveKey;
   let run = await get(session, key);
-  if (msg.type === 'begin' && setup) {
+  if (msg.type === 'begin' && (setup || demo)) {
     if (!demo) {
       const receipt = await get(local, receiptKey);
       if (receipt)

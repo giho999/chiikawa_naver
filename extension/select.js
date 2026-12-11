@@ -144,13 +144,12 @@ function panel(run) {
   };
 }
 
-function assistVisit(initial) {
+function assistVisit(initial, send = msg => chrome.runtime.sendMessage(msg)) {
   let run = initial, busy = false, stopped = false, timer, observer;
   let dayClick, previousSlots = [], enteredAt = Date.now(), clickedNext = null, quantityClicked = false,
                 pendingEntry = null;
   let priorSlotState, priorEmpty = false, sawLoading = false;
   const ui = panel(run);
-  const send = msg => chrome.runtime.sendMessage(msg);
   function stop() {
     stopped = true;
     clearInterval(timer);

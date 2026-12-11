@@ -1,6 +1,30 @@
-<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>용산점 자동 예약 연습</title><link rel="stylesheet" href="style.css">
-<main><p class="place">연습 화면 · 실제 예약 전송 없음</p><h1>치이카와샵 용산점</h1>
-<section id="stage"><button id="entry" disabled>예약하기</button></section>
-<a href="prepare.html">예약 준비로 돌아가기</a></main>
-<script src="select.js"></script><script src="practice.js"></script></html>
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>치이카와샵 용산점 예약 연습</title>
+<link rel="stylesheet" href="style.css">
+<main>
+  <p class="place">치이카와샵 용산점</p>
+  <h1>예약 연습</h1>
+  <p>가상의 잔여석으로 자동 선택부터 최종 확정까지 시험합니다. 실제 예약은 전송하지 않습니다.</p>
+  <section id="setup">
+    <label for="scenario">잔여석 조건</label>
+    <select id="scenario">
+      <option value="first">18일 10:30에 자리가 있음</option>
+      <option value="fallback">18일 10:30 매진, 11:00 가능</option>
+      <option value="cutoff">18일 17:00과 17:30만 가능</option>
+      <option value="later">18일은 17:30만 가능, 19일과 20일에도 자리가 있음</option>
+    </select>
+    <p><button id="start" type="button">연습 시작</button></p>
+  </section>
+  <section id="stage" hidden></section>
+  <div id="history" hidden><h2>진행 기록</h2><ol id="events" aria-live="polite"></ol></div>
+  <button class="light" id="again" type="button" hidden>다른 조건으로 다시 연습</button>
+  <p id="result" role="status"></p>
+  <a id="back" href="prepare.html" hidden>예약 준비로 돌아가기</a>
+</main>
+<script src="select.js"></script>
+<script src="practice.js"></script>
+</html>
