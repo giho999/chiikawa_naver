@@ -1,105 +1,416 @@
-// Match only visible schedule controls. Never advance past a time selection.
-function inspectSchedule(root, visit) {
-  const compact = str => str.replace(/\s+/g, ' ').trim();
-  const blocked = el => el.closest('[disabled],[inert],[hidden],[aria-disabled="true"],[aria-hidden="true"],.disabled,.unselectable');
-  const usable = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible' && !blocked(el);
-  const label = el => compact(el.innerText || el.value || '');
-  const active = '[aria-selected="true"],[aria-pressed="true"],[aria-checked="true"],.selected,.on';
-  const selected = el => el.matches(active) || el.checked === true ||
-    !!el.parentElement?.closest('li,td,[role="gridcell"]')?.matches(active);
-  const controls = [...root.querySelectorAll('button,a[href],[role="button"],[role="radio"],[role="gridcell"],input[type="button"]')]
-    .filter(el => usable(el) && !/마감|매진|예약\s*불가|선택\s*불가|잔여\s*0(?:석|매|명)/.test(label(el) + ' ' + (el.getAttribute('aria-label') || '')));
-  const day = visit.day;
-  const full = new RegExp('^(?:2026\\s*년\\s*12\\s*월\\s*' + day + '\\s*일|2026[-./]\\s*12[-./]\\s*' + day + '\\.?)(?:\\s*(?:[월화수목금토일](?:요일)?|\\([월화수목금토일](?:요일)?\\)|선택됨|예약 가능))*$');
-  const numeric = new RegExp('^' + day + '(?:일)?$');
-  function isDay(el) {
-    const aria = el.getAttribute('aria-label') || '';
-    if ([aria, label(el), el.getAttribute('title') || ''].some(s => full.test(compact(s)))) return true;
-    if (!numeric.test(label(el))) return false;
-    // A bare day is meaningful only under a single, explicit month heading.
-    const cal = el.closest('table,[role="grid"],[class*="calendar" i]');
-    if (!cal) return false;
-    const headings = [...cal.querySelectorAll('caption,h2,h3,h4,[role="heading"]')]
-      .map(label).filter(s => /\d{4}\s*[년./-]/.test(s));
-    return headings.length === 1 && /^2026\s*(?:년|[./-])\s*12\s*(?:월|\.)?$/.test(headings[0]);
-  }
-  const hour = Number(visit.time.split(':')[0]);
-  const korean = (hour < 12 ? '오전' : '오후') + ' ' + (hour % 12 || 12) + visit.time.slice(-3);
-  const timePattern = new RegExp('^(?:' + visit.time + '|' + korean + ')(?:\\s*\\(?(?:잔여|잔여석|남은 수량)\\s*[1-9]\\d*\\s*(?:석|명|매)?\\)?)?$');
-  const leaves = list => list.filter(parent => !list.some(child => child !== parent && parent.contains(child)));
-  const days = leaves(controls.filter(isDay));
-  const times = leaves(controls.filter(el => timePattern.test(label(el)) || timePattern.test(compact(el.getAttribute('aria-label') || ''))));
-  return {days, times, selected};
+const BIZ = '/booking/12/bizes/1595334';
+const compact = s => (s || '').replace(/\s+/g, ' ').trim();
+const label = el => compact(el.innerText || el.value || el.getAttribute('aria-label'));
+const visible = el => !!el.getClientRects().length && getComputedStyle(el).visibility === 'visible' &&
+    !el.closest('[hidden],[aria-hidden="true"],[inert]');
+const blocked = el => !visible(el) || el.matches(':disabled') ||
+    !!el.closest('[disabled],[aria-disabled="true"],.disabled,.unselectable') ||
+    /매진|마감|예약\s*불가|선택\s*불가|잔여\s*0(?:석|매|명)/.test(
+        label(el) + ' ' + (el.getAttribute('aria-label') || ''));
+const selected = el => {
+  const sel = '[aria-selected="true"],[aria-pressed="true"],[aria-checked="true"],.on,.selected';
+  return el.matches(sel) || !!el.parentElement?.closest('td,li,[role="gridcell"]')?.matches(sel);
+};
+const unique = items => items.length === 1 ? items[0] : null;
+const leaves = items => items.filter(el => !items.some(other => el !== other && el.contains(other)));
+const venue = /치이카와(?:샵|\s*샵)?\s*(?:아이파크몰\s*)?용산점/;
+const queueText =
+    /나의\s*대기\s*순서|대기열|차례대로\s*입장|접속\s*대기|대기\s*인원|예상\s*대기\s*시간/;
+const holdText =
+    /자동입력\s*방지|보안\s*문자|비정상적인\s*접근|접속이\s*제한|요청이\s*너무\s*많|too many requests|captcha/i;
+const noSlots =
+    /예약\s*가능한\s*(?:회차|시간대?|일정)(?:이|가)?\s*없|모든\s*회차(?:가)?\s*(?:매진|마감)/;
+const dayLabel = day => '12월 ' + day + '일';
+const stamp = (day, time) => Date.parse('2026-12-' + day + 'T' + time + ':00+09:00');
+function controls() {
+  return [
+    ...document.querySelectorAll(
+        'button,a[href],[role="button"],[role="radio"],[role="gridcell"],input[type="button"],input[type="submit"]')
+  ].filter(visible);
 }
-
-function assistVisit(visit, practice = false) {
-  const base = '/booking/12/bizes/1595334';
+function dayNumber(el) {
+  for (const s of [el.getAttribute('aria-label'), el.getAttribute('title'), label(el)]) {
+    const m = compact(s).match(
+        /^2026\s*(?:년|[-./])\s*12\s*(?:월|[-./])\s*(1[89]|2[0-5])(?:\s*일|\.)?(?:\s*(?:\(?[일월화수목금토](?:요일)?\)?|예약 가능|선택됨|마감|매진))*$/);
+    if (m) return Number(m[1]);
+  }
+  const hint = compact(el.getAttribute('aria-label') || el.getAttribute('title'));
+  if (/\d{4}\s*(?:년|[./-])/.test(hint)) return null;
+  const day = label(el).match(/^(1[89]|2[0-5])일?$/);
+  if (!day) return null;
+  for (let cal = el.parentElement; cal && cal !== document.body; cal = cal.parentElement) {
+    if (!cal.matches('table,[role="grid"],[class*="calendar" i]')) continue;
+    const headings =
+        [...cal.querySelectorAll(
+             'caption,h2,h3,h4,[role="heading"],[class*="calendar-title" i],[class*="calendar_title" i]')]
+            .filter(visible)
+            .map(label)
+            .filter(s => /\d{4}/.test(s));
+    if (headings.length)
+      return headings.every(s => /^2026\s*(?:년|[./-])\s*12\s*(?:월|\.)?$/.test(s)) ? Number(day[1]) : null;
+  }
+  return null;
+}
+function clockTime(period, hour, minute) {
+  let h = Number(hour);
+  if (period) {
+    if (h < 1 || h > 12) return null;
+    h = h % 12 + (period === '오후' ? 12 : 0);
+  }
+  const m = h * 60 + Number(minute);
+  return m >= 630 && m <= 1260 && m % 30 === 0 ? h + ':' + minute : null;
+}
+function slotTime(el) {
+  for (const s of [label(el), compact(el.getAttribute('aria-label'))]) {
+    const m = s.match(
+        /^(?:\d{1,2}회(?:차)?\s*)?(?:(오전|오후)\s*)?(\d{1,2}):(00|30)(?:\s*\(?\s*(?:잔여(?:석)?|남은 수량)\s*\d+\s*(?:석|매|명)?\s*\)?|\s*(?:매진|마감))?$/);
+    if (m) return clockTime(m[1], m[2], m[3]);
+  }
+  return null;
+}
+// Read the actual checkout/receipt summary, including Korean AM/PM and compact Naver dates.
+function summaryMatches(text, run, needQuantity) {
+  if (!venue.test(text)) return false;
+  const dates = [
+    ...text.matchAll(
+        /(?<![\d.])(?:(\d{4}|\d{2})\s*(?:년|[./-])\s*)?(1[0-2]|0?[1-9])\s*(?:월|[./-])\s*(3[01]|[12]\d|0?[1-9])(?:\s*일|\.)?(?!\d)/g)
+  ];
+  const times = [...text.matchAll(/(?:(오전|오후)\s*)?(?<!\d)(\d{1,2}):(\d{2})(?!\d)/g)];
+  if (!dates.length ||
+      !dates.every(([, y, m, d]) => (!y || y === '26' || y === '2026') && +m === 12 && +d === run.day))
+    return false;
+  if (!times.length || !times.every(([, p, h, m]) => clockTime(p, h, m) === run.time)) return false;
+  if (!needQuantity) return true;
+  const counts = [...text.matchAll(/(?:\b|(?<!\d))(\d+)\s*(?:매|명|인(?!증))/g)];
+  return counts.length > 0 && counts.every(m => +m[1] === 1);
+}
+function summaryFor(anchor, run, needQuantity) {
+  // Only trust a summary on the same visible form/card as the action or status.
+  for (let node = anchor.parentElement; node; node = node.parentElement) {
+    if (summaryMatches(node.innerText, run, needQuantity)) return true;
+    if (node === document.body) break;
+  }
+  return false;
+}
+function quantityPlus(all) {
+  const plus = buttonNamed(all, /^(?:\+|수량\s*(?:추가|증가|늘리기)|인원\s*추가)$/);
+  if (!plus) return null;
+  const row = plus.closest('li,fieldset,[role="group"],section') || plus.parentElement;
+  const text = row.innerText;
+  if (!/입장권|입장\s*인원|예약\s*수량|예약\s*인원/.test(text)) return null;
+  const counters = [...row.querySelectorAll('input,output,[role="spinbutton"]')].filter(visible);
+  const count = unique(counters);
+  const zero = count ? String(count.value ?? count.getAttribute('aria-valuenow') ?? label(count)) === '0' :
+                       /(?:수량|인원)\s*0(?:\s*[매명])?(?!\d)/.test(text);
+  return zero ? plus : null;
+}
+function buttonNamed(all, pattern) {
+  return unique(leaves(all.filter(
+      el => !blocked(el) && [label(el), compact(el.getAttribute('aria-label'))].some(s => pattern.test(s)))));
+}
+function receiptDetail(url) {
+  const target = new URL(url, location.href);
+  return target.protocol === 'https:' && ['booking.naver.com','m.booking.naver.com'].includes(target.hostname) &&
+    /^\/my\/(?:bookings?|reservations?)\/\d+\/?$/.test(target.pathname);
+}
+function panel(run) {
   const host = document.createElement('aside');
   const shadow = host.attachShadow({mode: 'closed'});
   const style = document.createElement('style');
-  style.textContent = ':host{all:initial;position:fixed;top:8px;right:8px;max-width:min(320px,82vw);z-index:2147483647}div{background:#fffaf1;color:#392e2a;border:1px solid #cbb5a7;border-radius:10px;padding:9px 12px;font:14px/1.45 system-ui;box-shadow:0 2px 10px #0002}button{float:right;cursor:pointer;margin-left:8px}b{display:block}';
-  const box = document.createElement('div');
-  const title = document.createElement('b');
-  title.textContent = (practice ? '연습 · ' : '') + '12월 ' + visit.day + '일 · ' + visit.time + ' · 1명';
-  const note = document.createElement('span');
+  style.textContent =
+      ':host{all:initial;position:fixed;top:8px;right:8px;max-width:min(340px,85vw);z-index:2147483647}div{font:14px/1.5 system-ui;color:#392e2a;background:#fffaf3;border:1px solid #c9b7aa;padding:10px 12px;border-radius:9px}button{float:right;margin-left:8px}strong{display:block}';
+  const box = document.createElement('div'), title = document.createElement('strong'),
+        note = document.createElement('span'), close = document.createElement('button');
+  title.textContent = run.demo ? '연습 · 용산점 1매' : '용산점 자동 예약 · 1매';
+  close.textContent = '중지';
   note.setAttribute('role', 'status');
-  const close = document.createElement('button');
-  close.textContent = '끄기';
-  box.append(close, title, note); shadow.append(style, box); document.documentElement.append(host);
-  let dayClicked = false;
-  let previousTimes = [];
-  let linkClicked = false;
-  let finished = false;
-  let pending;
-  let observer;
-  const stop = () => { finished = true; clearTimeout(pending); observer?.disconnect(); };
-  close.onclick = () => { stop(); host.remove(); chrome.runtime.sendMessage('stop'); };
-  function say(msg) { if (note.textContent !== msg) note.textContent = msg; }
-  function check() {
-    if (finished) return;
+  box.append(close, title, note);
+  shadow.append(style, box);
+  document.documentElement.append(host);
+  return {
+    close,
+    show: s => {
+      if (note.textContent !== s) note.textContent = s;
+    }
+  };
+}
+
+function assistVisit(initial) {
+  let run = initial, busy = false, stopped = false, timer, observer;
+  let dayClick, previousSlots = [], enteredAt = Date.now(), clickedNext = null, quantityClicked = false,
+                pendingEntry = null;
+  let priorSlotState, priorEmpty = false, sawLoading = false;
+  const ui = panel(run);
+  const send = msg => chrome.runtime.sendMessage(msg);
+  function stop() {
+    stopped = true;
+    clearInterval(timer);
+    observer?.disconnect();
+  }
+  ui.close.onclick = () => {
+    stop();
+    send({type: 'stop'});
+    ui.show('자동 진행을 중지했습니다.');
+  };
+  async function update(patch) {
+    const next = await send({type: 'update', revision: run.revision, patch});
+    if (!next || stopped) {
+      stop();
+      return false;
+    }
+    run = next;
+    return true;
+  }
+  const button = buttonNamed;
+  function mayClick(el) {
+    return !stopped && el?.isConnected && !blocked(el);
+  }
+  async function step() {
     const path = location.pathname.replace(/\/$/, '');
-    if (!practice && path !== base && !/^\/booking\/12\/bizes\/1595334\/items\/\d+$/.test(path)) {
-      say('이 화면에서 예약 내용과 상태를 직접 확인하세요.'); return;
-    }
     const page = document.body?.innerText || '';
-    if (/나의 대기 순서|대기열에|차례대로 입장|접속 대기 중|자동입력 방지|보안문자/.test(page)) {
-      say('대기 또는 인증 화면입니다. 페이지 안내를 따라주세요.'); return;
-    }
-    if (/예약이 확정되었습니다|예약자 정보|결제 수단/.test(page)) {
-      say('네이버 화면에서 예약 내역과 상태를 확인하세요.'); stop(); return;
-    }
-    if (path === base && !practice) {
-      const links = [...document.querySelectorAll('a[href]')].filter(a => {
-        const u = new URL(a.href, location.href);
-        return a.getClientRects().length && !a.closest('[aria-disabled="true"],[hidden],[inert]') &&
-          u.origin === location.origin && /^\/booking\/12\/bizes\/1595334\/items\/\d+\/?$/.test(u.pathname) &&
-          /치이카와|치이카와샵/.test(a.innerText) && !/마감|매진|예약불가/.test(a.innerText);
-      });
-      if (!linkClicked && links.length === 1 && links[0].target !== '_blank') {
-        linkClicked = true; say('용산점 예약 상품을 여는 중입니다.'); links[0].click(); return;
-      }
-      say('예약 상품을 선택하세요. 별도 사이트나 새 탭이 열리면 그 화면에서 이어가세요.');
+    const business = run.demo || (path === BIZ || path.startsWith(BIZ + '/'));
+    if (!business && run.phase !== 'submitted') {
+      ui.show('공식 예약 화면으로 돌아오면 이어서 진행합니다.');
       return;
     }
-    const {days, times, selected} = inspectSchedule(document, visit);
-    if (days.length !== 1) { say('달력에서 희망 날짜를 확인해 주세요. 날짜를 식별할 수 없어 기다리는 중입니다.'); return; }
-    if (!selected(days[0])) {
-      if (dayClicked) { say('날짜 선택 표시를 확인해 주세요. 필요하면 회차를 직접 선택하세요.'); return; }
-      previousTimes = times; dayClicked = true; say('날짜를 선택했습니다. 화면이 바뀔 때까지 기다립니다.'); days[0].click(); return;
+    if (run.phase === 'confirmed') {
+      ui.show(dayLabel(run.day) + ' ' + run.time + ' 예약 확정');
+      stop();
+      return;
     }
-    if (times.length !== 1) { say('희망 회차 버튼을 찾는 중입니다. 매진 또는 다른 화면이면 직접 진행하세요.'); return; }
-    if (previousTimes.includes(times[0])) {
-      say('날짜 변경 전과 같은 회차 버튼입니다. 표시된 일정을 확인하고 직접 선택하세요.'); return;
+    const responseStatus = performance.getEntriesByType('navigation')[0]?.responseStatus;
+    if (responseStatus >= 400 || queueText.test(page) || holdText.test(page)) {
+      if (!run.queueSeen) await update({queueSeen: true});
+      ui.show('대기·인증 화면입니다. 안내에 따라 기다리거나 인증해 주세요.');
+      return;
     }
-    stop();
-    if (!selected(times[0])) times[0].click();
-    say('희망 회차 버튼을 확인했습니다. 화면에서 날짜·시간·수량 1매를 확인한 뒤 직접 예약을 확정하세요.');
+    if (run.phase === 'submitted') {
+      const evidence = [
+        ...document.querySelectorAll('h1,h2,h3,h4,strong,b,p,span,div,dt,dd,[role="status"],[role="alert"]')
+      ].filter(visible);
+      const confirmed = evidence.some(
+          el => /^(?:예약이\s*확정되었습니다|예약\s*확정)(?:[.!])?$/.test(label(el)) &&
+              summaryFor(el, run, false));
+      const failed = evidence.some(
+          el => /^(?:예약(?:에|이)?\s*(?:실패했습니다|실패하였습니다)|예약\s*실패)[.!]?$/
+                    .test(label(el)));
+      if (!confirmed && failed && business &&
+          /선택(?:하신|한)\s*(?:회차|시간)[^\n]{0,25}(?:매진|마감)/.test(page) &&
+          !/예약\s*확인\s*중/.test(page)) {
+        await update({phase: 'recover', skipped: [...(run.skipped || []), run.day + ' ' + run.time]});
+        return;
+      }
+      if (confirmed && !/예약\s*확인\s*중|예약\s*취소(?:됨|되었습니다)/.test(page)) {
+        if (await update({phase: 'confirmed'})) {
+          ui.show(dayLabel(run.day) + ' ' + run.time + ' 예약 확정');
+          stop();
+        }
+      } else {
+        const pending = evidence.some(el => /^예약\s*확인\s*중$/.test(label(el)) && summaryFor(el,run,false));
+        if (pending && !run.demo) {
+          const detailLink = unique([...document.querySelectorAll('a[href]')].filter(el =>
+            !blocked(el) && /^(?:예약 상세(?: 보기)?|예약 내역 보기|내 예약 보기)$/.test(label(el)) && receiptDetail(el.href)));
+          const target = receiptDetail(location.href) ? location.href : detailLink?.href;
+          const since = Date.now() - enteredAt;
+          if (target && since >= 15000 && (run.detailChecks || 0) < 8 &&
+              await update({detailChecks:(run.detailChecks || 0)+1})) {
+            stop();
+            // Navigate with a GET to the displayed receipt. Never reload the submitting form.
+            location.assign(target);
+            return;
+          }
+        }
+        ui.show(
+            '제출을 시도했습니다. 네이버의 예약 확정 표시를 기다립니다. 응답이 끊기면 내 예약을 확인하세요.');
+      }
+      return;
+    }
+    const all = controls();
+    if (run.phase === 'recover') {
+      if (all.some(el => dayNumber(el))) {
+        if (await update({phase: 'schedule'})) {
+          dayClick = null;
+          previousSlots = [];
+          clickedNext = null;
+          quantityClicked = false;
+        }
+      } else {
+        const back =
+            button(all, /^(?:다른 (?:회차|시간) 선택|일정 다시 선택|예약 일정 선택)$/);
+        if (back && back !== clickedNext) {
+          clickedNext = back;
+          back.click();
+        }
+        ui.show('매진으로 예약이 실패했습니다. 일정 선택 화면에서 다음 회차를 찾습니다.');
+      }
+      return;
+    }
+    if (!all.some(el => dayNumber(el)) && (path === BIZ || (run.demo && run.phase === 'entry')) &&
+        (run.phase === 'entry' || run.phase === 'schedule')) {
+      const links = leaves(all.filter(el => {
+        if (!el.href || blocked(el)) return false;
+        const u = new URL(el.href, location.href);
+        return ['booking.naver.com', 'm.booking.naver.com'].includes(u.hostname) &&
+            /^\/booking\/12\/bizes\/1595334\/items\/\d+\/?$/.test(u.pathname) &&
+            (venue.test(label(el)) || /^(?:예약|예약하기)$/.test(label(el)));
+      }));
+      const entry =
+          unique(links) || (!links.length && venue.test(page) && button(all, /^(?:예약|예약하기)$/));
+      if (entry) {
+        if (pendingEntry !== entry && await update({phase: 'schedule', opened: true}) && mayClick(entry)) {
+          pendingEntry = entry;
+          entry.click();
+        }
+        ui.show('예약 화면에 입장하고 있습니다.');
+        return;
+      }
+      if (run.demo) return;
+      if (links.length > 1 || run.opened || run.queueSeen || !venue.test(page) ||
+          document.readyState !== 'complete') {
+        ui.show('예약 버튼을 확인하고 있습니다. 상품이 여러 개면 입장 상품을 선택하세요.');
+        return;
+      }
+      const now = Date.now();
+      if (!run.entryStart) {
+        await update({entryStart: now});
+        return;
+      }
+      const elapsed = now - run.entryStart;
+      if (elapsed > 300000) {
+        ui.show('5분 동안 입장 버튼을 찾지 못했습니다. 이 탭에서 직접 확인하세요.');
+        return;
+      }
+      const opening = Date.parse('2026-12-14T15:00:00+09:00');
+      const next =
+          Math.min(enteredAt + (elapsed < 60000 ? 2500 : 10000), enteredAt < opening ? opening : Infinity);
+      if (now >= next) {
+        stop();
+        location.reload();
+        return;
+      }
+      ui.show('같은 탭에서 예약하기 활성화를 확인 중입니다.');
+      return;
+    }
+    if (run.phase === 'entry' && business && !(await update({phase: 'schedule'}))) return;
+    if (run.phase === 'checkout') {
+      const plus = quantityPlus(all);
+      if (plus && !quantityClicked) {
+        quantityClicked = true;
+        plus.click();
+        return;
+      }
+      const reject =
+          /선택(?:하신|한)\s*(?:회차|시간)[^\n]{0,22}(?:매진|마감)|해당\s*회차[^\n]{0,15}(?:매진|마감)/
+              .test(page);
+      if (reject && all.some(el => dayNumber(el))) {
+        if (await update({phase: 'schedule', skipped: [...(run.skipped || []), run.day + ' ' + run.time]}))
+          clickedNext = null;
+        return;
+      }
+      const final = button(
+          all,
+          /^(?:예약하기|예약\s*신청(?:하기)?|예약\s*확정(?:하기)?|동의하고\s*(?:예약|신청)(?:하기)?)$/);
+      if (final && summaryFor(final, run, true)) {
+        if (/(?:[1-9]\d*(?:,\d{3})*)\s*원|결제하기/.test(page)) {
+          ui.show('금액이 표시되어 결제 내용을 직접 확인해야 합니다.');
+          return;
+        }
+        if (document.querySelector(
+                'input:required:invalid,select:required:invalid,textarea:required:invalid')) {
+          ui.show('예약 양식의 필수 항목을 확인해 주세요.');
+          return;
+        }
+        if (await update({phase: 'submitted'}) && mayClick(final) && summaryFor(final, run, true))
+          final.click();
+        return;
+      }
+      const next = button(all.filter(el => !el.closest('table,[role="grid"],[class*="calendar" i]')),
+                          /^(?:다음(?:\s*단계)?|예약자\s*정보\s*입력)$/);
+      if (next && clickedNext !== next) {
+        clickedNext = next;
+        next.click();
+        return;
+      }
+      ui.show(dayLabel(run.day) + ' ' + run.time + ' · 최종 화면에서 매장·일시·1매를 확인 중입니다.');
+      return;
+    }
+    const days = leaves(all.filter(el => dayNumber(el) && !blocked(el)));
+    const floor = run.fromDay || 18;
+    const day = days.map(dayNumber)
+                    .filter(d => d >= floor && (run.demo || stamp(d, '21:00') > Date.now()))
+                    .sort((a, b) => a - b)[0];
+    if (!day) {
+      ui.show('예약 가능한 날짜를 기다립니다.');
+      return;
+    }
+    const date = unique(days.filter(el => dayNumber(el) === day));
+    if (!date) {
+      ui.show('같은 날짜 버튼이 여러 개입니다. 달력을 확인해 주세요.');
+      return;
+    }
+    const slots = leaves(all.filter(el => slotTime(el)));
+    const state = slots.map(el => [slotTime(el), blocked(el)].join(':')).join(' ');
+    const loading = [...document.querySelectorAll('[aria-busy="true"],[role="progressbar"]')].some(visible);
+    if (!selected(date)) {
+      if (dayClick !== date) {
+        dayClick = date;
+        previousSlots = slots;
+        priorSlotState = state;
+        priorEmpty = noSlots.test(page);
+        sawLoading = false;
+        date.click();
+      }
+      ui.show(dayLabel(day) + ' 회차를 불러오는 중입니다.');
+      return;
+    }
+    if (loading) sawLoading = true;
+    const staleSlots =
+        previousSlots.length && state === priorSlotState && slots.some(el => previousSlots.includes(el));
+    const staleEmpty = priorEmpty && !slots.length && noSlots.test(page);
+    if (loading || (!sawLoading && (staleSlots || staleEmpty))) {
+      ui.show('선택한 날짜의 회차 목록이 갱신되기를 기다립니다.');
+      return;
+    }
+    const available = slots
+                          .filter(
+                              el => !blocked(el) && !(run.skipped || []).includes(day + ' ' + slotTime(el)) &&
+                                  (run.demo || stamp(day, slotTime(el)) > Date.now()))
+                          .sort((a, b) => slotTime(a).localeCompare(slotTime(b)));
+    if (!available.length) {
+      if (slots.length || noSlots.test(page)) {
+        if (day === 25) {
+          ui.show('12월 18~25일에 선택 가능한 회차가 없습니다.');
+          return;
+        }
+        if (await update({fromDay: day + 1})) dayClick = null;
+      } else
+        ui.show('회차 목록이 표시되기를 기다립니다.');
+      return;
+    }
+    const first = available[0], time = slotTime(first);
+    if (available.filter(el => slotTime(el) === time).length !== 1) {
+      ui.show('같은 시간 버튼이 여러 개입니다. 회차를 확인해 주세요.');
+      return;
+    }
+    quantityClicked = false;
+    clickedNext = null;
+    if (await update({phase: 'checkout', day, time}) && mayClick(first) && !selected(first)) first.click();
   }
-  // Local DOM changes only. Queue transitions never trigger a network refresh.
-  observer = new MutationObserver(() => {
-    if (pending || finished) return;
-    pending = setTimeout(() => { pending = null; check(); }, 120);
-  });
-  observer.observe(document.documentElement, {subtree:true, childList:true, attributes:true, characterData:true});
+  async function check() {
+    if (busy || stopped) return;
+    busy = true;
+    try {
+      await step();
+    } catch {
+      stop();
+      ui.show('자동 진행이 중단되었습니다. 현재 화면과 내 예약을 확인하세요.');
+    } finally {
+      busy = false;
+    }
+  }
+  observer = new MutationObserver(check);
+  observer.observe(
+      document.documentElement, {childList: true, subtree: true, attributes: true, characterData: true});
+  timer = setInterval(check, 250);
   check();
 }

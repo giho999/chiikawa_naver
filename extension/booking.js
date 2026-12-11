@@ -1,3 +1,3 @@
-chrome.runtime.sendMessage('visit').then(visit => {
-  if (visit && !visit.demo) assistVisit(visit);
+chrome.runtime.sendMessage({type: 'read'}).then(run => {
+  if (run && !run.demo) assistVisit(run);
 });
