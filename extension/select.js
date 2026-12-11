@@ -22,6 +22,15 @@ const noSlots =
     /예약\s*가능한\s*(?:회차|시간대?|일정)(?:이|가)?\s*없|모든\s*회차(?:가)?\s*(?:매진|마감)/;
 const dayLabel = day => '12월 ' + day + '일';
 const stamp = (day, time) => Date.parse('2026-12-' + day + 'T' + time + ':00+09:00');
+function lastEntry(day) {
+  if (day === 18) return '17:00';
+  if (day >= 20 && day <= 25) return '21:00';
+  return null;
+}
+function eligibleSlot(day, time) {
+  const last = lastEntry(day);
+  return last !== null && time >= '10:30' && time <= last;
+}
 function controls() {
   return [
     ...document.querySelectorAll(
@@ -293,6 +302,11 @@ function assistVisit(initial) {
     }
     if (run.phase === 'entry' && business && !(await update({phase: 'schedule'}))) return;
     if (run.phase === 'checkout') {
+      if (!eligibleSlot(run.day, run.time)) {
+        await update({phase: 'schedule', fromDay: 18});
+        ui.show('가능한 입장 일정이 변경되었습니다. 날짜 선택 화면에서 다시 진행하세요.');
+        return;
+      }
       const plus = quantityPlus(all);
       if (plus && !quantityClicked) {
         quantityClicked = true;
@@ -337,7 +351,7 @@ function assistVisit(initial) {
     const days = leaves(all.filter(el => dayNumber(el) && !blocked(el)));
     const floor = run.fromDay || 18;
     const day = days.map(dayNumber)
-                    .filter(d => d >= floor && (run.demo || stamp(d, '21:00') > Date.now()))
+                    .filter(d => d >= floor && lastEntry(d) && (run.demo || stamp(d, lastEntry(d)) > Date.now()))
                     .sort((a, b) => a - b)[0];
     if (!day) {
       ui.show('예약 가능한 날짜를 기다립니다.');
@@ -373,13 +387,14 @@ function assistVisit(initial) {
     }
     const available = slots
                           .filter(
-                              el => !blocked(el) && !(run.skipped || []).includes(day + ' ' + slotTime(el)) &&
+                              el => eligibleSlot(day, slotTime(el)) && !blocked(el) &&
+                                  !(run.skipped || []).includes(day + ' ' + slotTime(el)) &&
                                   (run.demo || stamp(day, slotTime(el)) > Date.now()))
                           .sort((a, b) => slotTime(a).localeCompare(slotTime(b)));
     if (!available.length) {
       if (slots.length || noSlots.test(page)) {
         if (day === 25) {
-          ui.show('12월 18~25일에 선택 가능한 회차가 없습니다.');
+          ui.show('방문 가능한 일정에 남은 회차가 없습니다.');
           return;
         }
         if (await update({fromDay: day + 1})) dayClick = null;

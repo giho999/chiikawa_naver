@@ -9,6 +9,7 @@ const item = base+'/items/123';
 const store = '치이카와샵 용산점';
 const casePage = (scenario) => `<!doctype html><meta charset="utf-8">
 <h1>${store}</h1><main id="calendar"><h2>2026년 12월</h2>
+<button aria-label="2026년 12월 20일" onclick="choose(this,20)">20</button>
 <button aria-label="2026년 12월 19일" onclick="choose(this,19)">19</button>
 <button aria-label="2026년 12월 18일" onclick="choose(this,18)">18</button><div id="slots"></div></main>
 <script>
@@ -16,11 +17,12 @@ const mode=${JSON.stringify(scenario)};
 function choose(date,day) {
   document.querySelectorAll('[aria-pressed]').forEach(el=>el.removeAttribute('aria-pressed'));
   date.setAttribute('aria-pressed','true');
+  sessionStorage.visited=JSON.stringify([...JSON.parse(sessionStorage.visited || '[]'),day]);
   slots.replaceChildren();
-  for (const time of ['11:30','11:00','10:30']) {
+  for (const time of ['17:30','17:00','11:30','11:00','10:30']) {
     const b=document.createElement('button');
     b.textContent=time;
-    b.disabled=day===18 && (mode==='nextday' || (mode==='fallback' && time==='10:30'));
+    b.disabled=day===18 && ((mode==='nextday' && time<='17:00') || (mode==='cutoff' && time<'17:00') || (mode==='fallback' && time==='10:30'));
     b.onclick=()=>{sessionStorage.setItem('choice',JSON.stringify({day,time}));location.href='${item}/review';};
     slots.append(b);
   }
@@ -81,7 +83,7 @@ async function main() {
     console.log('PASS rehearsal: sold-out 10:30, 11:00 fallback, confirmation, no live receipt');
 
     const receipt=()=>worker.evaluate(async()=>(await chrome.storage.local.get('yongsan-receipt'))['yongsan-receipt']);
-    for (scenario of ['wrong','first','fallback','nextday','race','detail']) {
+    for (scenario of ['wrong','first','fallback','cutoff','nextday','race','detail']) {
       await worker.evaluate(async()=>{await chrome.storage.session.clear();await chrome.storage.local.clear();});
       baseLoads=0;submits=0;
       await page.goto(prepare);
@@ -110,7 +112,8 @@ async function main() {
         continue;
       }
       await page.waitForURL('https://booking.naver.com/receipt');
-      const expected={day:scenario==='nextday'?19:18,time:['fallback','race'].includes(scenario)?'11:00':'10:30'};
+      const expected={day:scenario==='nextday'?20:18,time:scenario==='cutoff'?'17:00':['fallback','race'].includes(scenario)?'11:00':'10:30'};
+      assert.ok(!(await page.evaluate(()=>JSON.parse(sessionStorage.visited))).includes(19));
       const chosen=await page.evaluate(()=>JSON.parse(sessionStorage.choice));
       assert.deepEqual(chosen,expected);assert.ok(!(await receipt()).confirmed);
       await page.reload();
