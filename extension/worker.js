@@ -1,3 +1,4 @@
+importScripts('booking-clock.js');
 const liveKey = 'yongsan-live';
 const receiptKey = 'yongsan-receipt';
 const demoKey = id => 'demo-' + id;
@@ -10,6 +11,23 @@ let queue = Promise.resolve();
 async function handle(msg, sender) {
   const id = sender.tab?.id;
   if (id == null) return null;
+  if (msg.type === 'probe-read' || msg.type === 'probe-write' || msg.type === 'probe-sync') {
+    const probe = await get(session, 'openingProbe');
+    if (!probe || probe.owner !== id || sender.url?.split('?')[0] !== probe.url || probe.done) return null;
+    if (msg.type === 'probe-sync') {
+      if (!probe.syncedNearOpening) {
+        probe.clock = await measureBookingClock(probe.url);
+        probe.syncedNearOpening = true;
+        await session.set({openingProbe:probe});
+      }
+    }
+    if (msg.type === 'probe-write') {
+      Object.assign(probe, msg.patch);
+      if (msg.event) probe.events.push(msg.event);
+      await session.set({openingProbe:probe});
+    }
+    return probe;
+  }
   const setup = sender.url === extensionOrigin + 'prepare.html';
   const demo = sender.url === extensionOrigin + 'practice.html' || (setup && msg.demo);
   const key = demo ? demoKey(id) : liveKey;
@@ -39,7 +57,7 @@ async function handle(msg, sender) {
     }
   }
   if (!run || run.owner !== id) return null;
-  if (msg.type === 'read') return run;
+  if (msg.type === 'read') return {...run, clock: await get(session, 'bookingClock')};
   if (msg.type === 'stop') {
     await session.remove(key);
     return true;

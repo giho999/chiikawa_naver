@@ -9,7 +9,8 @@ const blocked = el => !visible(el) || el.matches(':disabled') ||
         label(el) + ' ' + (el.getAttribute('aria-label') || ''));
 const selected = el => {
   const sel = '[aria-selected="true"],[aria-pressed="true"],[aria-checked="true"],.on,.selected';
-  return el.matches(sel) || !!el.parentElement?.closest('td,li,[role="gridcell"]')?.matches(sel);
+  const naverSelected = [...el.classList].some(name => /^(?:MonthCalendar|GridSlotPicker)__selected__/.test(name));
+  return naverSelected || el.matches(sel) || !!el.parentElement?.closest('td,li,[role="gridcell"]')?.matches(sel);
 };
 const unique = items => items.length === 1 ? items[0] : null;
 const leaves = items => items.filter(el => !items.some(other => el !== other && el.contains(other)));
@@ -45,7 +46,8 @@ function dayNumber(el) {
   }
   const hint = compact(el.getAttribute('aria-label') || el.getAttribute('title'));
   if (/\d{4}\s*(?:년|[./-])/.test(hint)) return null;
-  const day = label(el).match(/^(1[89]|2[0-5])일?$/);
+  const numeral = el.querySelector('[class*="MonthCalendar__num__"]');
+  const day = label(numeral && visible(numeral) ? numeral : el).match(/^(1[89]|2[0-5])일?$/);
   if (!day) return null;
   for (let cal = el.parentElement; cal && cal !== document.body; cal = cal.parentElement) {
     if (!cal.matches('table,[role="grid"],[class*="calendar" i]')) continue;
@@ -73,7 +75,11 @@ function slotTime(el) {
   for (const s of [label(el), compact(el.getAttribute('aria-label'))]) {
     const m = s.match(
         /^(?:\d{1,2}회(?:차)?\s*)?(?:(오전|오후)\s*)?(\d{1,2}):(00|30)(?:\s*\(?\s*(?:잔여(?:석)?|남은 수량)\s*\d+\s*(?:석|매|명)?\s*\)?|\s*(?:매진|마감))?$/);
-    if (m) return clockTime(m[1], m[2], m[3]);
+    if (!m) continue;
+    const heading = el.closest('ul,ol,[role="list"]')?.previousElementSibling;
+    const period = heading?.matches('[class*="GridSlotPicker__time_title__"]') && visible(heading) ? label(heading) : '';
+    const time = clockTime(m[1] || (/^(오전|오후)$/.test(period) ? period : ''), m[2], m[3]);
+    if (time) return time;
   }
   return null;
 }
@@ -122,7 +128,10 @@ function receiptDetail(url) {
   return target.protocol === 'https:' && ['booking.naver.com','m.booking.naver.com'].includes(target.hostname) &&
     /^\/my\/(?:bookings?|reservations?)\/\d+\/?$/.test(target.pathname);
 }
-function panel(run) {
+function nextOpeningReload(since, opening, interval) {
+  return Math.min(since + interval, since < opening ? opening : Infinity);
+}
+function panel(run, heading) {
   const host = document.createElement('aside');
   const shadow = host.attachShadow({mode: 'closed'});
   const style = document.createElement('style');
@@ -130,7 +139,7 @@ function panel(run) {
       ':host{all:initial;position:fixed;top:8px;right:8px;max-width:min(340px,85vw);z-index:2147483647}div{font:14px/1.5 system-ui;color:#392e2a;background:#fffaf3;border:1px solid #c9b7aa;padding:10px 12px;border-radius:9px}button{float:right;margin-left:8px}strong{display:block}';
   const box = document.createElement('div'), title = document.createElement('strong'),
         note = document.createElement('span'), close = document.createElement('button');
-  title.textContent = run.demo ? '연습 · 용산점 1매' : '용산점 자동 예약 · 1매';
+  title.textContent = heading || (run.demo ? '연습 · 용산점 1매' : '용산점 자동 예약 · 1매');
   close.textContent = '중지';
   note.setAttribute('role', 'status');
   box.append(close, title, note);
@@ -146,7 +155,8 @@ function panel(run) {
 
 function assistVisit(initial, send = msg => chrome.runtime.sendMessage(msg)) {
   let run = initial, busy = false, stopped = false, timer, observer;
-  let dayClick, previousSlots = [], enteredAt = Date.now(), clickedNext = null, quantityClicked = false,
+  const bookingNow = () => Date.now() + (initial.clock?.offset || 0);
+  let dayClick, previousSlots = [], enteredAt = bookingNow(), clickedNext = null, quantityClicked = false,
                 pendingEntry = null;
   let priorSlotState, priorEmpty = false, sawLoading = false;
   const ui = panel(run);
@@ -219,7 +229,7 @@ function assistVisit(initial, send = msg => chrome.runtime.sendMessage(msg)) {
           const detailLink = unique([...document.querySelectorAll('a[href]')].filter(el =>
             !blocked(el) && /^(?:예약 상세(?: 보기)?|예약 내역 보기|내 예약 보기)$/.test(label(el)) && receiptDetail(el.href)));
           const target = receiptDetail(location.href) ? location.href : detailLink?.href;
-          const since = Date.now() - enteredAt;
+          const since = bookingNow() - enteredAt;
           if (target && since >= 15000 && (run.detailChecks || 0) < 8 &&
               await update({detailChecks:(run.detailChecks || 0)+1})) {
             stop();
@@ -278,7 +288,7 @@ function assistVisit(initial, send = msg => chrome.runtime.sendMessage(msg)) {
         ui.show('예약 버튼을 확인하고 있습니다. 상품이 여러 개면 입장 상품을 선택하세요.');
         return;
       }
-      const now = Date.now();
+      const now = bookingNow();
       if (!run.entryStart) {
         await update({entryStart: now});
         return;
@@ -290,7 +300,7 @@ function assistVisit(initial, send = msg => chrome.runtime.sendMessage(msg)) {
       }
       const opening = Date.parse('2026-12-14T15:00:00+09:00');
       const next =
-          Math.min(enteredAt + (elapsed < 60000 ? 2500 : 10000), enteredAt < opening ? opening : Infinity);
+          nextOpeningReload(enteredAt, opening, elapsed < 60000 ? 2500 : 10000);
       if (now >= next) {
         stop();
         location.reload();
@@ -321,7 +331,7 @@ function assistVisit(initial, send = msg => chrome.runtime.sendMessage(msg)) {
         return;
       }
       const final = button(
-          all,
+          all.filter(el => !el.closest('h1,h2,h3,h4,h5,h6,[role="heading"]')),
           /^(?:예약하기|예약\s*신청(?:하기)?|예약\s*확정(?:하기)?|동의하고\s*(?:예약|신청)(?:하기)?)$/);
       if (final && summaryFor(final, run, true)) {
         if (/(?:[1-9]\d*(?:,\d{3})*)\s*원|결제하기/.test(page)) {

@@ -16,7 +16,8 @@ const casePage = (scenario) => `<!doctype html><meta charset="utf-8">
 const mode=${JSON.stringify(scenario)};
 function choose(date,day) {
   document.querySelectorAll('[aria-pressed]').forEach(el=>el.removeAttribute('aria-pressed'));
-  date.setAttribute('aria-pressed','true');
+  if (mode==='cutoff') date.className='MonthCalendar__calendar_date__fixture MonthCalendar__selected__fixture';
+  else date.setAttribute('aria-pressed','true');
   sessionStorage.visited=JSON.stringify([...JSON.parse(sessionStorage.visited || '[]'),day]);
   slots.replaceChildren();
   for (const time of ['17:30','17:00','11:30','11:00','10:30']) {
@@ -24,7 +25,12 @@ function choose(date,day) {
     b.textContent=time;
     b.disabled=day===18 && ((mode==='nextday' && time<='17:00') || (mode==='cutoff' && time<'17:00') || (mode==='fallback' && time==='10:30'));
     b.onclick=()=>{sessionStorage.setItem('choice',JSON.stringify({day,time}));location.href='${item}/review';};
-    slots.append(b);
+    if (mode==='cutoff' && time.startsWith('17:')) {
+      const group=document.createElement('ul'), row=document.createElement('li'), title=document.createElement('div');
+      title.className='GridSlotPicker__time_title__fixture';title.textContent='오후';
+      b.textContent=time.replace('17:','5:');
+      row.append(b);group.append(row);slots.append(title,group);
+    } else slots.append(b);
   }
 }
 </script>`;
@@ -48,6 +54,7 @@ async function main() {
     const prepare='chrome-extension://'+new URL(worker.url()).host+'/prepare.html';
     let scenario='fallback',baseLoads=0,submits=0,detailLoads=0;
     await context.route(/^https?:/,async route=>{
+      if (route.request().method()==='HEAD') return route.fulfill({status:405});
       const u=route.request().url();
       let body;
       if (u===base) {
@@ -55,7 +62,7 @@ async function main() {
         body='<h1>'+store+'</h1>' + (baseLoads===1 ? '<button disabled>예약하기</button>' :
           '<p id="queue">나의 대기 순서 1</p><a href="'+item+'">예약하기</a>');
       } else if (u===item) body=casePage(scenario);
-      else if (u===item+'/review') body=`<main><h1>${store}</h1><section><h2>예약 내용 확인</h2><p id="info"></p><button onclick="location.href='/commit'">예약하기</button></section></main>
+      else if (u===item+'/review') body=`<main><h1><button>예약하기</button></h1><h2>${store}</h2><section><h2>예약 내용 확인</h2><p id="info"></p><button onclick="location.href='/commit'">동의하고 예약하기</button></section></main>
       <script>const {day,time}=JSON.parse(sessionStorage.choice);info.textContent='12월 '+day+'일 '+time+' · '+(${JSON.stringify(scenario)}==='wrong'?'2':'1')+'매';</script>`;
       else if (u==='https://booking.naver.com/commit') {
         submits++;

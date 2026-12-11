@@ -4,8 +4,24 @@ const END = Date.parse('2026-12-25T21:00:00+09:00');
 const el = id => document.getElementById(id);
 const send = msg => chrome.runtime.sendMessage(msg);
 let armed = false, moving = false, busy = true, receipt;
+let calibration, measuring = false, armGeneration = 0;
+async function calibrate() {
+  if (measuring) return;
+  measuring = true;
+  const generation = armGeneration;
+  try {
+    const result = await measureBookingClock(BOOK);
+    if (generation !== armGeneration) return;
+    calibration = result;
+    await chrome.storage.session.set({bookingClock: result});
+    el('clock-source').textContent = clockDescription(result);
+  } finally {measuring = false;}
+}
 function tick() {
-  const remaining = Math.max(0, Math.ceil((START - Date.now()) / 1000));
+  const now = Date.now() + (calibration?.offset || 0);
+  if (armed && !measuring && START-now > 8000 && START-now < 30000 &&
+      (!calibration || Date.now()-calibration.measuredAt > 60000)) calibrate();
+  const remaining = Math.max(0, Math.ceil((START - now) / 1000));
   el('clock').textContent = remaining ? '첫 확인까지 ' +
           [Math.floor(remaining / 3600), Math.floor(remaining / 60) % 60, remaining % 60]
               .map(n => String(n).padStart(2, '0'))
@@ -34,6 +50,7 @@ async function begin(demo) {
       return;
     }
     armed = true;
+    if (!measuring) calibrate();
     el('status').textContent = '대기 중입니다. 컴퓨터의 절전을 해제하고 탭을 유지하세요.';
   } finally {
     busy = false;
@@ -43,6 +60,7 @@ async function begin(demo) {
 el('arm').onclick = () => begin(false);
 el('demo').onclick = () => begin(true);
 el('cancel').onclick = async () => {
+  armGeneration++;
   armed = false;
   busy = true;
   tick();
@@ -52,6 +70,8 @@ el('cancel').onclick = async () => {
   tick();
 };
 (async () => {
+  calibration = (await chrome.storage.session.get('bookingClock')).bookingClock;
+  el('clock-source').textContent = clockDescription(calibration);
   receipt = await send({type: 'status'});
   if (receipt)
     el('status').textContent = '12월 ' + receipt.day + '일 ' + receipt.time +
