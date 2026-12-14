@@ -160,6 +160,7 @@ function assistVisit(initial, send = msg => chrome.runtime.sendMessage(msg)) {
                 pendingEntry = null;
   let priorSlotState, priorEmpty = false, sawLoading = false;
   const ui = panel(run);
+  const opening = Date.parse('2026-12-14T15:00:00+09:00');
   function stop() {
     stopped = true;
     clearInterval(timer);
@@ -186,7 +187,10 @@ function assistVisit(initial, send = msg => chrome.runtime.sendMessage(msg)) {
   async function step() {
     const path = location.pathname.replace(/\/$/, '');
     const page = document.body?.innerText || '';
-    const business = run.demo || (path === BIZ || path.startsWith(BIZ + '/'));
+    const waiting = location.hostname === 'waiting.booking.naver.com';
+    const lobby = waiting && path === '/bizes/1595334';
+    const gate = waiting && path === '/bizes/1595334/items/8311623/waiting';
+    const business = run.demo || lobby || gate || path === BIZ || path.startsWith(BIZ + '/');
     if (!business && run.phase !== 'submitted') {
       ui.show('공식 예약 화면으로 돌아오면 이어서 진행합니다.');
       return;
@@ -244,6 +248,55 @@ function assistVisit(initial, send = msg => chrome.runtime.sendMessage(msg)) {
       return;
     }
     const all = controls();
+    if ((gate || lobby) && !all.some(el => dayNumber(el))) {
+      if (run.queueSeen || run.gateClicked || run.phase !== 'entry') {
+        ui.show('입장 대기 중입니다. 새로고침하지 마세요. 화면 안내를 확인하세요.');
+        return;
+      }
+      if (!venue.test(page) || document.readyState !== 'complete') return;
+      if (lobby) {
+        const card = unique(all.filter(el => el.matches('a.item_desc') && venue.test(label(el)) &&
+          /12\.\s*18/.test(label(el)) && /12\.\s*25/.test(label(el))));
+        if (mayClick(card) && card !== pendingEntry) {
+          pendingEntry = card;
+          card.click();
+        } else ui.show('용산점 12월 입장 상품을 확인해 주세요.');
+        return;
+      }
+      const now = bookingNow();
+      const enter = unique(all.filter(el => el.matches('button.btn_booking') && label(el) === '예약하기'));
+      if (!enter) {
+        ui.show('예약하기 버튼을 기다립니다. 대기 순번이 보이면 그대로 두세요.');
+        return;
+      }
+      // Before opening Naver renders a gray button without a disabled attribute.
+      const gray = getComputedStyle(enter).backgroundColor === 'rgb(201, 201, 201)';
+      const soon = /예약\s*신청이\s*곧\s*시작/.test(page);
+      if (now >= opening && mayClick(enter) && !gray && !soon) {
+        if (await update({phase:'schedule', opened:true, gateClicked:true}) && mayClick(enter)) {
+          ui.show('예약하기를 눌렀습니다. 순번을 기다려 주세요.');
+          enter.click();
+        }
+        return;
+      }
+      if (!soon && !enter.closest('.section_open')) return;
+      if (!run.entryStart) {
+        await update({entryStart:now});
+        return;
+      }
+      const elapsed = now - run.entryStart;
+      if (elapsed > 300000) {
+        ui.show('5분 동안 활성화를 확인하지 못했습니다. 직접 확인하세요.');
+        return;
+      }
+      if (now >= nextOpeningReload(enteredAt, opening, elapsed < 60000 ? 2500 : 10000)) {
+        stop();
+        location.reload();
+        return;
+      }
+      ui.show('용산점 오픈 전 · 예약하기 활성화를 확인 중입니다.');
+      return;
+    }
     if (run.phase === 'recover') {
       if (all.some(el => dayNumber(el))) {
         if (await update({phase: 'schedule'})) {
@@ -298,7 +351,6 @@ function assistVisit(initial, send = msg => chrome.runtime.sendMessage(msg)) {
         ui.show('5분 동안 입장 버튼을 찾지 못했습니다. 이 탭에서 직접 확인하세요.');
         return;
       }
-      const opening = Date.parse('2026-12-14T15:00:00+09:00');
       const next =
           nextOpeningReload(enteredAt, opening, elapsed < 60000 ? 2500 : 10000);
       if (now >= next) {

@@ -1,4 +1,5 @@
-const BOOK = 'https://booking.naver.com/booking/12/bizes/1595334';
+// Public pre-opening screen reached by clicking the venue's December listing.
+const BOOK = 'https://waiting.booking.naver.com/bizes/1595334/items/8311623/waiting?bookingReturnUrl=https%3A%2F%2Fbooking.naver.com';
 const START = Date.parse('2026-12-14T14:59:55+09:00');
 const END = Date.parse('2026-12-25T21:00:00+09:00');
 const el = id => document.getElementById(id);

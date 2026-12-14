@@ -5,6 +5,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const base = 'https://booking.naver.com/booking/12/bizes/1595334';
+const gate = 'https://waiting.booking.naver.com/bizes/1595334/items/8311623/waiting?bookingReturnUrl=https%3A%2F%2Fbooking.naver.com';
 const item = base+'/items/123';
 const store = '치이카와샵 용산점';
 const casePage = (scenario) => `<!doctype html><meta charset="utf-8">
@@ -52,12 +53,21 @@ async function main() {
     context.setDefaultNavigationTimeout(10000);
     const worker=context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
     const prepare='chrome-extension://'+new URL(worker.url()).host+'/prepare.html';
-    let scenario='fallback',baseLoads=0,submits=0,detailLoads=0;
+    let scenario='fallback',baseLoads=0,submits=0,detailLoads=0,gateLoads=0;
     await context.route(/^https?:/,async route=>{
       if (route.request().method()==='HEAD') return route.fulfill({status:405});
       const u=route.request().url();
       let body;
-      if (u===base) {
+      if (u===gate) {
+        if (scenario!=='waiting') return route.fulfill({contentType:'text/html',body:'<script>location.replace('+JSON.stringify(base)+')</script>'});
+        ++gateLoads;
+        const closed = gateLoads < 3;
+        body=`<h1>${store}</h1><section class="section_open">
+          ${closed ? '<div>예약신청이 곧 시작됩니다.</div>' : ''}
+          <button class="btn_booking" style="background:${closed?'#c9c9c9':'green'}"
+            onclick="sessionStorage.clicks=Number(sessionStorage.clicks||0)+1;document.querySelector('section').innerText='나의 대기 순서 384'">예약하기</button>
+          </section>`;
+      } else if (u===base) {
         ++baseLoads;
         body='<h1>'+store+'</h1>' + (baseLoads===1 ? '<button disabled>예약하기</button>' :
           '<p id="queue">나의 대기 순서 1</p><a href="'+item+'">예약하기</a>');
@@ -91,7 +101,7 @@ async function main() {
     console.log('PASS rehearsal: sold-out 10:30, 11:00 fallback, confirmation, no live receipt');
 
     const receipt=()=>worker.evaluate(async()=>(await chrome.storage.local.get('yongsan-receipt'))['yongsan-receipt']);
-    for (scenario of ['wrong','first','fallback','cutoff','nextday','race','detail']) {
+    for (scenario of ['waiting','wrong','first','fallback','cutoff','nextday','race','detail']) {
       await worker.evaluate(async()=>{await chrome.storage.session.clear();await chrome.storage.local.clear();});
       baseLoads=0;submits=0;
       await page.goto(prepare);
@@ -100,10 +110,20 @@ async function main() {
       assert.equal(page.url(),prepare);
       await page.clock.setSystemTime(new Date('2026-12-14T14:59:50+09:00'));
       await page.click('#arm');await page.clock.fastForward(3500);assert.equal(page.url(),prepare);
-      await page.clock.fastForward(1700);await page.waitForURL(base);
-      await page.waitForSelector('#queue');
-      await page.waitForTimeout(2800);assert.equal(baseLoads,2);
-      await page.locator('#queue').evaluate(el=>el.remove());
+      await page.clock.fastForward(1700);
+      if (scenario==='waiting') {
+        await page.waitForURL(gate);
+        await page.getByText('나의 대기 순서 384').waitFor();
+        await page.waitForTimeout(2800);
+        assert.equal(gateLoads,3);
+        assert.equal(await page.evaluate(()=>sessionStorage.clicks),'1');
+        await page.goto(item);
+      } else {
+        await page.waitForURL(base);
+        await page.waitForSelector('#queue');
+        await page.waitForTimeout(2800);assert.equal(baseLoads,2);
+        await page.locator('#queue').evaluate(el=>el.remove());
+      }
       if (scenario==='wrong') {
         await page.waitForURL(item+'/review');
         await page.waitForTimeout(800);
